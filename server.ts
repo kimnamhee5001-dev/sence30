@@ -16,7 +16,7 @@ import {
   type BeatInput,
   type ExpressionInput,
   type SceneInput,
-} from './lib/scene30Api';
+} from './lib/scene30Api.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);

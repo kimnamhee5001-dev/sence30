@@ -1,4 +1,4 @@
-import { sendJson, type VercelReq, type VercelRes } from '../lib/vercelHttp';
+import { sendJson, type VercelReq, type VercelRes } from '../lib/vercelHttp.js';
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method === 'OPTIONS') {

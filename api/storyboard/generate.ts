@@ -3,13 +3,13 @@ import {
   getFriendlyError,
   type ExpressionInput,
   type SceneInput,
-} from '../../lib/scene30Api';
+} from '../../lib/scene30Api.js';
 import {
   readJsonBody,
   sendJson,
   type VercelReq,
   type VercelRes,
-} from '../../lib/vercelHttp';
+} from '../../lib/vercelHttp.js';
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method === 'OPTIONS') {
