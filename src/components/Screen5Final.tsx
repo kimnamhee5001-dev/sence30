@@ -6,7 +6,10 @@ import {
   Loader2,
   RotateCcw,
 } from 'lucide-react';
-import { exportScene30Mp4 } from '../engine/VideoExporter';
+import {
+  exportScene30Video,
+  type ExportedVideoResult,
+} from '../engine/VideoExporter';
 import { ScenePlayer } from './ScenePlayer';
 import type {
   ExpressionItem,
@@ -18,14 +21,26 @@ interface Screen5FinalProps {
   bundle: VideoProductionBundle | null;
   beats: StoryboardBeat[];
   expressions: ExpressionItem[];
+  isPreparing?: boolean;
+  prepareError?: string | null;
+  onPrepareClips?: () => Promise<void>;
   onBack: () => void;
   onStartOver: () => void;
+}
+
+interface ExportedVideoState {
+  url: string;
+  filename: string;
+  formatLabel: string;
 }
 
 export const Screen5Final: React.FC<Screen5FinalProps> = ({
   bundle,
   beats,
   expressions,
+  isPreparing = false,
+  prepareError = null,
+  onPrepareClips,
   onBack,
   onStartOver,
 }) => {
@@ -33,35 +48,37 @@ export const Screen5Final: React.FC<Screen5FinalProps> = ({
   const [exportProgress, setExportProgress] = useState(0);
   const [exportLabel, setExportLabel] = useState('');
   const [exportError, setExportError] = useState<string | null>(null);
-  const [mp4Url, setMp4Url] = useState<string | null>(null);
+  const [exportedVideo, setExportedVideo] = useState<ExportedVideoState | null>(
+    null
+  );
 
   // Revoke object URL when bundle changes or unmounts
   useEffect(() => {
-    setMp4Url((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
+    setExportedVideo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
       return null;
     });
   }, [bundle]);
 
   useEffect(() => {
     return () => {
-      if (mp4Url) URL.revokeObjectURL(mp4Url);
+      if (exportedVideo) URL.revokeObjectURL(exportedVideo.url);
     };
-  }, [mp4Url]);
+  }, [exportedVideo]);
 
-  const triggerDownload = (url: string) => {
+  const triggerDownload = (url: string, filename: string) => {
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'scene30-film.mp4';
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
   };
 
-  const handleDownloadMp4 = async () => {
+  const handleDownloadVideo = async () => {
     if (!bundle) return;
-    if (mp4Url) {
-      triggerDownload(mp4Url);
+    if (exportedVideo) {
+      triggerDownload(exportedVideo.url, exportedVideo.filename);
       return;
     }
 
@@ -71,16 +88,21 @@ export const Screen5Final: React.FC<Screen5FinalProps> = ({
     setExportLabel('Starting video export...');
 
     try {
-      const blob = await exportScene30Mp4(bundle, beats, (pct, lbl) => {
-        setExportProgress(pct);
-        setExportLabel(lbl);
-      });
-      const url = URL.createObjectURL(blob);
-      setMp4Url(url);
-      triggerDownload(url);
+      const result: ExportedVideoResult = await exportScene30Video(
+        bundle,
+        beats,
+        (pct, lbl) => {
+          setExportProgress(pct);
+          setExportLabel(lbl);
+        }
+      );
+      const url = URL.createObjectURL(result.blob);
+      const formatLabel = result.filename.endsWith('.mp4') ? 'MP4' : 'WebM';
+      setExportedVideo({ url, filename: result.filename, formatLabel });
+      triggerDownload(url, result.filename);
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : 'Could not export MP4 video.'
+        err instanceof Error ? err.message : 'Could not export 30-second video.'
       );
     } finally {
       setIsExporting(false);
@@ -97,17 +119,17 @@ export const Screen5Final: React.FC<Screen5FinalProps> = ({
           Your 30-second English film is ready
         </h1>
         <p className="text-base text-[#5A6472] max-w-2xl leading-relaxed">
-          Play your finished film with natural English voice and burned-in subtitles, or download it as an MP4 file to review anytime.
+          Play your finished film with natural English voice and burned-in subtitles, or download the 30-second video file to review anytime.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Video Playback + Download */}
         <div className="lg:col-span-8 space-y-4">
-          {mp4Url ? (
+          {exportedVideo ? (
             <div className="w-full bg-white border border-[#E6E2DA] rounded-2xl overflow-hidden shadow-sm">
               <video
-                src={mp4Url}
+                src={exportedVideo.url}
                 controls
                 playsInline
                 className="w-full aspect-video bg-[#1E242B] block"
@@ -115,13 +137,49 @@ export const Screen5Final: React.FC<Screen5FinalProps> = ({
               <div className="p-4 flex items-center justify-between text-sm text-[#2B6E68] font-medium bg-[#F8F7F4] border-t border-[#E6E2DA]">
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4" />
-                  MP4 encoded (30s · English Voice + Burned-In Subtitles)
+                  {exportedVideo.formatLabel} ready (30s · English Voice + Burned-In Subtitles)
                 </span>
               </div>
             </div>
           ) : bundle ? (
             <ScenePlayer bundle={bundle} beats={beats} activeBeatFilter="all" />
-          ) : null}
+          ) : isPreparing ? (
+            <div className="bg-white border border-[#E6E2DA] rounded-2xl p-10 text-center space-y-4">
+              <Loader2 className="w-10 h-10 animate-spin text-[#2B6E68] mx-auto" />
+              <div className="space-y-1">
+                <p className="text-lg font-bold text-[#1E242B]">
+                  Preparing your 30-second film...
+                </p>
+                <p className="text-sm text-[#5A6472]">
+                  Generating English voiceovers and locking characters across all 4 beats.
+                </p>
+              </div>
+            </div>
+          ) : prepareError ? (
+            <div className="bg-white border border-[#FECACA] rounded-2xl p-8 text-center space-y-4">
+              <p className="text-base text-[#991B1B] font-medium">
+                {prepareError}
+              </p>
+              {onPrepareClips && (
+                <button
+                  type="button"
+                  onClick={() => void onPrepareClips()}
+                  className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#2B6E68] text-white text-sm font-semibold hover:bg-[#235954] transition-colors"
+                >
+                  Retry Video Generation
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-[#E6E2DA] rounded-2xl p-8 text-center space-y-3">
+              <p className="text-base font-semibold text-[#1E242B]">
+                No video clips have been generated yet.
+              </p>
+              <p className="text-sm text-[#5A6472]">
+                Go back to Step 4 (Video Studio) and generate your 4 animated beat clips first.
+              </p>
+            </div>
+          )}
 
           {exportError && (
             <div className="p-4 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-base">
@@ -153,18 +211,22 @@ export const Screen5Final: React.FC<Screen5FinalProps> = ({
             <button
               type="button"
               disabled={!bundle || isExporting}
-              onClick={handleDownloadMp4}
+              onClick={handleDownloadVideo}
               className="min-h-[56px] px-7 py-3.5 rounded-xl bg-[#2B6E68] text-white text-base sm:text-lg font-semibold hover:bg-[#235954] disabled:opacity-50 active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2.5 whitespace-nowrap shrink-0"
             >
               {isExporting ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Preparing MP4...</span>
+                  <span>Preparing Video...</span>
                 </>
               ) : (
                 <>
                   <Download className="w-5 h-5" />
-                  <span>{mp4Url ? 'Download MP4 Again' : 'Download 30s Video (MP4)'}</span>
+                  <span>
+                    {exportedVideo
+                      ? `Download ${exportedVideo.formatLabel} Again`
+                      : 'Download 30s Video'}
+                  </span>
                 </>
               )}
             </button>

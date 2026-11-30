@@ -81,6 +81,7 @@ export interface SynthesizedLineAudio {
   text: string;
   audioBase64: string;
   durationSec: number;
+  playbackRate?: number;
   startSecInBeat: number;
   endSecInBeat: number;
   globalStartSec: number;

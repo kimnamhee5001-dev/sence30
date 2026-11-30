@@ -26,14 +26,35 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
 
+  const selectedBeat =
+    activeBeatFilter === 'all'
+      ? null
+      : beats.find((b) => b.id === activeBeatFilter) ?? null;
+  const selectedBeatAudios =
+    activeBeatFilter === 'all'
+      ? []
+      : bundle.lineAudios.filter((a) => a.beatId === activeBeatFilter);
+
   const rangeStart =
     activeBeatFilter === 'all'
       ? 0
-      : beats.find((b) => b.id === activeBeatFilter)?.startSec ?? 0;
+      : Math.max(
+          0,
+          Math.min(
+            selectedBeat?.startSec ?? 0,
+            ...selectedBeatAudios.map((a) => Math.max(0, a.globalStartSec - 0.2))
+          )
+        );
   const rangeEnd =
     activeBeatFilter === 'all'
       ? 30
-      : beats.find((b) => b.id === activeBeatFilter)?.endSec ?? 30;
+      : Math.min(
+          30,
+          Math.max(
+            selectedBeat?.endSec ?? 30,
+            ...selectedBeatAudios.map((a) => Math.min(30, a.globalEndSec + 0.2))
+          )
+        );
 
   const currentTimeRef = useRef(rangeStart);
   const isPlayingRef = useRef(false);
@@ -139,41 +160,60 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
   }, [activeBeatFilter, rangeStart, drawAtTime, stopAllAudioSources]);
 
   const scheduleAudioFrom = useCallback(
-    async (fromTimeSec: number) => {
+    async (fromTimeSec: number): Promise<{ ctx: AudioContext; originCtxTime: number } | null> => {
       stopAllAudioSources();
       const ctx = audioCtxRef.current;
       const gain = gainNodeRef.current;
-      if (!ctx || !gain) return;
+      if (!ctx || !gain) return null;
 
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
       gain.gain.value = isMuted ? 0 : 1;
 
-      const now = ctx.currentTime;
-      for (const item of bundle.lineAudios) {
-        if (item.globalEndSec <= fromTimeSec) continue;
+      const sorted = [...bundle.lineAudios].sort(
+        (a, b) => a.globalStartSec - b.globalStartSec
+      );
+      const originCtxTime = ctx.currentTime + 0.03;
+
+      for (let i = 0; i < sorted.length; i++) {
+        const item = sorted[i];
+        const nextItem = sorted[i + 1];
+        const hardEndSec = Math.min(
+          rangeEnd,
+          item.globalEndSec,
+          nextItem ? Math.max(item.globalStartSec, nextItem.globalStartSec - 0.06) : rangeEnd
+        );
+        if (hardEndSec <= fromTimeSec) continue;
         if (item.globalStartSec >= rangeEnd) continue;
 
         const buf = decodedBuffersRef.current.get(item.lineId);
         if (!buf) continue;
 
+        const rate = item.playbackRate || 1;
         const src = ctx.createBufferSource();
         src.buffer = buf;
+        src.playbackRate.value = rate;
         src.connect(gain);
 
+        const maxWindowWallSec = Math.max(0.05, hardEndSec - Math.max(fromTimeSec, item.globalStartSec));
         if (item.globalStartSec >= fromTimeSec) {
           const delay = item.globalStartSec - fromTimeSec;
-          const maxPlayable = Math.max(0.1, rangeEnd - item.globalStartSec);
-          src.start(now + delay, 0, Math.min(buf.duration, maxPlayable));
+          const playWallDur = Math.min(buf.duration / rate, maxWindowWallSec);
+          const srcDuration = playWallDur * rate;
+          src.start(originCtxTime + delay, 0, srcDuration);
         } else {
-          const offset = fromTimeSec - item.globalStartSec;
-          const remaining = Math.max(0.1, buf.duration - offset);
-          const maxPlayable = Math.max(0.1, rangeEnd - fromTimeSec);
-          src.start(now, offset, Math.min(remaining, maxPlayable));
+          const offsetWall = fromTimeSec - item.globalStartSec;
+          const offsetSrc = offsetWall * rate;
+          const remainingSrc = Math.max(0.05, buf.duration - offsetSrc);
+          const srcDuration = Math.min(remainingSrc, maxWindowWallSec * rate);
+          if (offsetSrc < buf.duration - 0.03) {
+            src.start(originCtxTime, offsetSrc, srcDuration);
+          }
         }
         activeSourcesRef.current.push(src);
       }
+      return { ctx, originCtxTime };
     },
     [bundle.lineAudios, isMuted, rangeEnd, stopAllAudioSources]
   );
@@ -193,16 +233,20 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
       const clamped = Math.max(rangeStart, Math.min(rangeEnd - 0.05, startT));
       currentTimeRef.current = clamped;
       setCurrentTime(clamped);
-      playOriginWallRef.current = performance.now();
-      playOriginMediaRef.current = clamped;
       isPlayingRef.current = true;
       setIsPlaying(true);
 
-      await scheduleAudioFrom(clamped);
+      const audioClock = await scheduleAudioFrom(clamped);
+      if (!isPlayingRef.current) return;
+
+      playOriginWallRef.current = performance.now();
+      playOriginMediaRef.current = clamped;
 
       const step = (now: number) => {
         if (!isPlayingRef.current) return;
-        const elapsed = (now - playOriginWallRef.current) / 1000;
+        const elapsed = audioClock
+          ? Math.max(0, audioClock.ctx.currentTime - audioClock.originCtxTime)
+          : (now - playOriginWallRef.current) / 1000;
         const t = playOriginMediaRef.current + elapsed;
         if (t >= rangeEnd) {
           currentTimeRef.current = rangeEnd;

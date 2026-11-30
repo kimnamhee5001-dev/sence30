@@ -714,11 +714,19 @@ export function renderSceneFrame({
   const animTime =
     style === 'clay' ? Math.floor(globalTimeSec * 12) / 12 : globalTimeSec;
 
-  // Determine active beat
+  // Active spoken line (for lip-sync and word-for-word subtitle, strictly non-overlapping)
+  const activeAudio = lineAudios.find(
+    (a) =>
+      globalTimeSec >= a.globalStartSec && globalTimeSec < a.globalEndSec
+  );
+
+  // Determine active beat (if a line is actively speaking, keep that beat's scene active!)
   const currentBeat =
+    (activeAudio ? beats.find((b) => b.id === activeAudio.beatId) : null) ||
     beats.find(
       (b) => globalTimeSec >= b.startSec && globalTimeSec < b.endSec
-    ) || beats[beats.length - 1];
+    ) ||
+    beats[beats.length - 1];
 
   const beatDuration = Math.max(1, currentBeat.endSec - currentBeat.startSec);
   const beatProgress = clamp(
@@ -729,12 +737,6 @@ export function renderSceneFrame({
 
   const beatPlan =
     plan.beats.find((b) => b.beatId === currentBeat.id) || plan.beats[0];
-
-  // Active spoken line (for lip-sync and word-for-word subtitle)
-  const activeAudio = lineAudios.find(
-    (a) =>
-      globalTimeSec >= a.globalStartSec && globalTimeSec <= a.globalEndSec + 0.12
-  );
 
   const charPrimary = plan.characters[0];
   const charSecondary = plan.characters[1] || plan.characters[0];

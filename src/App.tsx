@@ -29,6 +29,40 @@ const STEPS: Array<{ id: AppStep; label: string; shortLabel: string }> = [
   { id: 'final', label: '5. Final', shortLabel: 'Final' },
 ];
 
+async function postJson<T>(url: string, payload: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await res.text();
+  let parsed: Record<string, unknown> | null = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      throw new Error(
+        `API ${url} returned invalid JSON (HTTP ${res.status}): ${rawText.slice(0, 140)}`
+      );
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      parsed && typeof parsed.error === 'string'
+        ? parsed.error
+        : `Request to ${url} failed with HTTP ${res.status}.`;
+    throw new Error(errMsg);
+  }
+
+  if (!parsed) {
+    throw new Error(`API ${url} returned an empty response (HTTP ${res.status}).`);
+  }
+
+  return parsed as T;
+}
+
 export default function App() {
   const [step, setStep] = useState<AppStep>('input');
   const [expressions, setExpressions] =
@@ -83,15 +117,10 @@ export default function App() {
     setIsGeneratingStoryboard(true);
     setGlobalError(null);
     try {
-      const res = await fetch('/api/storyboard/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expressions, scene }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate storyboard.');
-      }
+      const data = await postJson<{ beats: StoryboardBeat[] }>(
+        '/api/storyboard/generate',
+        { expressions, scene }
+      );
       setBeats(data.beats);
       setBundle(null);
       setBundleSignature('');
@@ -109,17 +138,12 @@ export default function App() {
     setRegeneratingBeatId(beatId);
     setGlobalError(null);
     try {
-      const res = await fetch('/api/storyboard/regenerate-beat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ beatId, beats, expressions, scene }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to regenerate beat.');
-      }
+      const data = await postJson<{ beat: StoryboardBeat }>(
+        '/api/storyboard/regenerate-beat',
+        { beatId, beats, expressions, scene }
+      );
       setBeats((prev) =>
-        prev.map((b) => (b.id === beatId ? (data.beat as StoryboardBeat) : b))
+        prev.map((b) => (b.id === beatId ? data.beat : b))
       );
       setBundle(null);
       setBundleSignature('');
@@ -136,19 +160,14 @@ export default function App() {
     setIsPreparingVideo(true);
     setPrepareError(null);
     try {
-      const res = await fetch('/api/video/prepare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scene, beats }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to prepare video clips.');
-      }
+      const data = await postJson<{
+        plan: ProductionPlan;
+        lineAudios: SynthesizedLineAudio[];
+      }>('/api/video/prepare', { scene, beats });
       const nextBundle: VideoProductionBundle = {
-        plan: data.plan as ProductionPlan,
+        plan: data.plan,
         style: scene.style,
-        lineAudios: data.lineAudios as SynthesizedLineAudio[],
+        lineAudios: data.lineAudios,
         generatedAt: Date.now(),
       };
       setBundle(nextBundle);
@@ -312,6 +331,9 @@ export default function App() {
             bundle={bundle}
             beats={beats}
             expressions={expressions}
+            isPreparing={isPreparingVideo}
+            prepareError={prepareError}
+            onPrepareClips={prepareVideoProduction}
             onBack={() => navigateToStep('video')}
             onStartOver={handleResetSample}
           />
