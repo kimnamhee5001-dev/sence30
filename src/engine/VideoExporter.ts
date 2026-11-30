@@ -288,15 +288,27 @@ async function exportViaBrowserMediaRecorder(
 
     // Schedule all voice clips strictly inside their non-overlapping windows
     const audioOrigin = audioCtx.currentTime + 0.08;
-    for (const clip of decodedClips) {
-      const rate = clip.playbackRate || 1;
-      const maxWindowWall = Math.max(0.05, clip.endSec - clip.startSec);
-      const playWallDur = Math.min(clip.buffer.duration / rate, maxWindowWall);
-      const src = audioCtx.createBufferSource();
-      src.buffer = clip.buffer;
-      src.playbackRate.value = rate;
-      src.connect(dest);
-      src.start(audioOrigin + clip.startSec, 0, playWallDur * rate);
+    if (decodedClips.length === 0) {
+      const silentBuf = audioCtx.createBuffer(
+        1,
+        audioCtx.sampleRate * totalDurationSec,
+        audioCtx.sampleRate
+      );
+      const silentSrc = audioCtx.createBufferSource();
+      silentSrc.buffer = silentBuf;
+      silentSrc.connect(dest);
+      silentSrc.start(audioOrigin, 0, totalDurationSec);
+    } else {
+      for (const clip of decodedClips) {
+        const rate = clip.playbackRate || 1;
+        const maxWindowWall = Math.max(0.05, clip.endSec - clip.startSec);
+        const playWallDur = Math.min(clip.buffer.duration / rate, maxWindowWall);
+        const src = audioCtx.createBufferSource();
+        src.buffer = clip.buffer;
+        src.playbackRate.value = rate;
+        src.connect(dest);
+        src.start(audioOrigin + clip.startSec, 0, playWallDur * rate);
+      }
     }
 
     recorder.start(500);

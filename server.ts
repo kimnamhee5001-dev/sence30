@@ -32,7 +32,9 @@ async function startServer() {
     res.json({
       ok: true,
       mp4Export: true,
-      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasGeminiKey: Boolean(
+        (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()
+      ),
     });
   });
 

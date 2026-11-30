@@ -40,11 +40,15 @@ const BEAT_META_MAP: Record<
 const ttsCache = new Map<string, { audioBase64: string; durationSec: number }>();
 const planCache = new Map<string, Record<string, unknown>>();
 
+function resolveServerApiKey(): string {
+  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+}
+
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveServerApiKey();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY in your server environment variables (Settings > Secrets or Vercel Environment Variables).'
+      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Vercel Settings > Environment Variables (Production & Preview), then Redeploy the project.'
     );
   }
   return new GoogleGenAI({
@@ -58,10 +62,10 @@ function getAiClient(): GoogleGenAI {
 }
 
 function getInteractionsClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveServerApiKey();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY in your server environment variables (Settings > Secrets or Vercel Environment Variables).'
+      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Vercel Settings > Environment Variables (Production & Preview), then Redeploy the project.'
     );
   }
   return new GoogleGenAI({
@@ -741,12 +745,462 @@ ${numbered}`,
   return splitWavIntoLineClips(wavBuffer, lineTexts);
 }
 
+function extractSpeakerNames(scene: SceneInput, beats?: BeatInput[]): [string, string] {
+  const fromBeats = beats
+    ? Array.from(
+        new Set(
+          beats
+            .flatMap((b) => b.lines.map((l) => l.speaker.trim()))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  if (fromBeats.length >= 2) return [fromBeats[0], fromBeats[1]];
+  if (fromBeats.length === 1) return [fromBeats[0], 'Mia'];
+
+  const matches = scene.characters.match(/\b[A-Z][a-z]{1,15}\b/g) || [];
+  const unique = Array.from(new Set(matches));
+  return [unique[0] || 'Emma', unique[1] || 'Mia'];
+}
+
+function buildLocalStoryboard(
+  expressions: ExpressionInput[],
+  scene: SceneInput
+): BeatInput[] {
+  const lowerExprs = expressions.map((e) => e.expression.trim().toLowerCase());
+  const isDefaultExprs =
+    lowerExprs.includes('on edge') &&
+    lowerExprs.includes('go south') &&
+    lowerExprs.includes('tempting') &&
+    lowerExprs.includes('on second thoughts') &&
+    lowerExprs.includes('throw in');
+  const isDefaultCafe =
+    scene.place.toLowerCase().includes('dessert café') &&
+    scene.characters.toLowerCase().includes('emma') &&
+    scene.characters.toLowerCase().includes('mia');
+
+  if (isDefaultExprs && isDefaultCafe) {
+    const ts = Date.now();
+    return [
+      {
+        id: 'hook',
+        label: BEAT_META_MAP.hook.label,
+        timeRange: BEAT_META_MAP.hook.timeRange,
+        startSec: BEAT_META_MAP.hook.startSec,
+        endSec: BEAT_META_MAP.hook.endSec,
+        sceneDescription:
+          'Emma enters the café with her presentation materials, looking nervous.',
+        lines: [
+          {
+            id: `line-hook-1-${ts}`,
+            speaker: 'Emma',
+            text: "I'm a bit on edge today. I have a big presentation in twenty minutes.",
+            emotion: 'nervous',
+          },
+        ],
+        expressionsUsed: ['on edge'],
+        moviesUsed: ['Inside Out 2'],
+      },
+      {
+        id: 'problem',
+        label: BEAT_META_MAP.problem.label,
+        timeRange: BEAT_META_MAP.problem.timeRange,
+        startSec: BEAT_META_MAP.problem.startSec,
+        endSec: BEAT_META_MAP.problem.endSec,
+        sceneDescription:
+          'While worrying about her presentation, Emma notices a chocolate cake in the display case.',
+        lines: [
+          {
+            id: `line-problem-1-${ts}`,
+            speaker: 'Emma',
+            text: "What if things go south? That chocolate cake looks tempting. Maybe I'll have a slice.",
+            emotion: 'tempted',
+          },
+        ],
+        expressionsUsed: ['go south', 'tempting'],
+        moviesUsed: ['Inside Out 2', 'Notting Hill'],
+      },
+      {
+        id: 'turn',
+        label: BEAT_META_MAP.turn.label,
+        timeRange: BEAT_META_MAP.turn.timeRange,
+        startSec: BEAT_META_MAP.turn.startSec,
+        endSec: BEAT_META_MAP.turn.endSec,
+        sceneDescription:
+          'Emma checks the time and orders only a coffee. Mia, the café worker, notices Emma and starts preparing something for her.',
+        lines: [
+          {
+            id: `line-turn-1-${ts}`,
+            speaker: 'Emma',
+            text: "On second thoughts, just coffee, please. I don't have much time.",
+            emotion: 'decisive',
+          },
+          {
+            id: `line-turn-2-${ts}`,
+            speaker: 'Mia',
+            text: "Don't worry. I've got something for you.",
+            emotion: 'warm',
+          },
+        ],
+        expressionsUsed: ['on second thoughts'],
+        moviesUsed: ['Notting Hill'],
+      },
+      {
+        id: 'close',
+        label: BEAT_META_MAP.close.label,
+        timeRange: BEAT_META_MAP.close.timeRange,
+        startSec: BEAT_META_MAP.close.startSec,
+        endSec: BEAT_META_MAP.close.endSec,
+        sceneDescription:
+          'Mia hands Emma a cookie along with her coffee. Emma smiles brightly and thanks Mia.',
+        lines: [
+          {
+            id: `line-close-1-${ts}`,
+            speaker: 'Mia',
+            text: "I'll throw in a cookie. Good luck!",
+            emotion: 'cheerful',
+          },
+          {
+            id: `line-close-2-${ts}`,
+            speaker: 'Emma',
+            text: "Thanks! Now that's what I call moral support.",
+            emotion: 'happy',
+          },
+        ],
+        expressionsUsed: ['throw in'],
+        moviesUsed: ['Notting Hill'],
+      },
+    ];
+  }
+
+  const [spk1, spk2] = extractSpeakerNames(scene);
+  const clean = expressions.filter((e) => e.expression.trim());
+  const e0 = clean[0];
+  const e1 = clean[1];
+  const e2 = clean[2];
+  const e3 = clean[3];
+  const e4 = clean[4];
+  const extras = clean.slice(5);
+  const ts = Date.now();
+
+  const extraLine =
+    extras.length > 0
+      ? ` Remember, ${extras.map((x) => x.expression.trim()).join(' and ')}!`
+      : '';
+
+  return [
+    {
+      id: 'hook',
+      label: BEAT_META_MAP.hook.label,
+      timeRange: BEAT_META_MAP.hook.timeRange,
+      startSec: 0,
+      endSec: 7,
+      sceneDescription: `${spk1} arrives at ${scene.place.trim() || 'the café'}, feeling a little rushed.`,
+      lines: [
+        {
+          id: `line-hook-1-${ts}`,
+          speaker: spk1,
+          text: `Honestly, ${e0.expression.trim()} describes my mood right now before this big moment.`,
+          emotion: 'nervous',
+        },
+      ],
+      expressionsUsed: [e0.expression.trim()],
+      moviesUsed: [e0.movie.trim()].filter(Boolean),
+    },
+    {
+      id: 'problem',
+      label: BEAT_META_MAP.problem.label,
+      timeRange: BEAT_META_MAP.problem.timeRange,
+      startSec: 7,
+      endSec: 15,
+      sceneDescription: `${spk1} hesitates for a moment, weighing what might happen next.`,
+      lines: [
+        {
+          id: `line-problem-1-${ts}`,
+          speaker: spk1,
+          text: `I keep worrying things could ${e1.expression.trim()}, even though that treat looks ${e2.expression.trim()} right now.`,
+          emotion: 'tempted',
+        },
+      ],
+      expressionsUsed: [e1.expression.trim(), e2.expression.trim()],
+      moviesUsed: Array.from(
+        new Set([e1.movie.trim(), e2.movie.trim()].filter(Boolean))
+      ),
+    },
+    {
+      id: 'turn',
+      label: BEAT_META_MAP.turn.label,
+      timeRange: BEAT_META_MAP.turn.timeRange,
+      startSec: 15,
+      endSec: 23,
+      sceneDescription: `${spk1} makes a quick decision while ${spk2} steps in warmly to help.`,
+      lines: [
+        {
+          id: `line-turn-1-${ts}`,
+          speaker: spk1,
+          text: `${e3.expression.trim()}, let me keep it simple and quick today.`,
+          emotion: 'decisive',
+        },
+        {
+          id: `line-turn-2-${ts}`,
+          speaker: spk2,
+          text: `No problem at all. I have a little surprise ready for you.`,
+          emotion: 'warm',
+        },
+      ],
+      expressionsUsed: [e3.expression.trim()],
+      moviesUsed: [e3.movie.trim()].filter(Boolean),
+    },
+    {
+      id: 'close',
+      label: BEAT_META_MAP.close.label,
+      timeRange: BEAT_META_MAP.close.timeRange,
+      startSec: 23,
+      endSec: 30,
+      sceneDescription: `${spk2} cheers ${spk1} on, and ${spk1} smiles with renewed confidence.`,
+      lines: [
+        {
+          id: `line-close-1-${ts}`,
+          speaker: spk2,
+          text: `Let me ${e4.expression.trim()} a sweet extra. You've got this!${extraLine}`,
+          emotion: 'cheerful',
+        },
+        {
+          id: `line-close-2-${ts}`,
+          speaker: spk1,
+          text: `Thank you so much! That really lifts my mood.`,
+          emotion: 'happy',
+        },
+      ],
+      expressionsUsed: [e4.expression.trim(), ...extras.map((x) => x.expression.trim())],
+      moviesUsed: Array.from(
+        new Set([e4.movie.trim(), ...extras.map((x) => x.movie.trim())].filter(Boolean))
+      ),
+    },
+  ];
+}
+
+function buildLocalBeatVariation(
+  beatId: 'hook' | 'problem' | 'turn' | 'close',
+  beats: BeatInput[],
+  expressions: ExpressionInput[],
+  scene: SceneInput
+): BeatInput {
+  const targetBeat = beats.find((b) => b.id === beatId);
+  if (!targetBeat) {
+    throw new Error('Invalid beat selected.');
+  }
+  const [spk1, spk2] = extractSpeakerNames(scene, beats);
+  const otherTextLower = beats
+    .filter((b) => b.id !== beatId)
+    .flatMap((b) => b.lines.map((l) => l.text))
+    .join(' ')
+    .toLowerCase();
+
+  const mustInclude = expressions.filter(
+    (e) =>
+      targetBeat.expressionsUsed.some(
+        (u) => u.toLowerCase() === e.expression.trim().toLowerCase()
+      ) || !otherTextLower.includes(e.expression.trim().toLowerCase())
+  );
+
+  const exprList = mustInclude.map((e) => e.expression.trim()).filter(Boolean);
+  const exprPhrase = exprList.join(' and ') || 'everything';
+  const meta = BEAT_META_MAP[beatId];
+  const ts = Date.now();
+  const prevText = targetBeat.lines.map((l) => l.text).join(' ');
+
+  const altLinesByBeat: Record<
+    'hook' | 'problem' | 'turn' | 'close',
+    Array<{ speaker: string; text: string; emotion: string }>
+  > = {
+    hook: [
+      {
+        speaker: spk1,
+        text: prevText.includes('twenty minutes')
+          ? `I'm feeling really ${exprPhrase} right now. My big presentation starts in just twenty minutes!`
+          : `I'm a bit ${exprPhrase} today. I have a big presentation in twenty minutes.`,
+        emotion: 'nervous',
+      },
+    ],
+    problem: [
+      {
+        speaker: spk1,
+        text: prevText.includes('slice')
+          ? `What if my talk starts to ${exprList[0] || 'go south'}? Still, that rich cake looks so ${exprList[1] || 'tempting'}!`
+          : `What if things ${exprList[0] || 'go south'}? That chocolate cake looks ${exprList[1] || 'tempting'}. Maybe I'll grab a quick slice.`,
+        emotion: 'tempted',
+      },
+    ],
+    turn: [
+      {
+        speaker: spk1,
+        text: prevText.includes('please')
+          ? `${exprPhrase}, just an iced coffee for me. I'm really short on time.`
+          : `${exprPhrase}, just coffee, please. I don't have much time.`,
+        emotion: 'decisive',
+      },
+      {
+        speaker: spk2,
+        text: prevText.includes('got something')
+          ? `Hang in there! Let me make something special for you.`
+          : `Don't worry. I've got something for you.`,
+        emotion: 'warm',
+      },
+    ],
+    close: [
+      {
+        speaker: spk2,
+        text: prevText.includes('Good luck')
+          ? `Here you go—I'll ${exprPhrase} a warm cookie on the house. Wishing you the best!`
+          : `I'll ${exprPhrase} a cookie. Good luck!`,
+        emotion: 'cheerful',
+      },
+      {
+        speaker: spk1,
+        text: prevText.includes('moral support')
+          ? `You're the best! Thank you for the sweet boost before my talk.`
+          : `Thanks! Now that's what I call moral support.`,
+        emotion: 'happy',
+      },
+    ],
+  };
+
+  return {
+    id: beatId,
+    label: meta.label,
+    timeRange: meta.timeRange,
+    startSec: meta.startSec,
+    endSec: meta.endSec,
+    sceneDescription: targetBeat.sceneDescription,
+    lines: altLinesByBeat[beatId].map((l, idx) => ({
+      id: `line-${beatId}-${idx + 1}-${ts}`,
+      speaker: l.speaker,
+      text: l.text,
+      emotion: l.emotion,
+    })),
+    expressionsUsed:
+      exprList.length > 0 ? exprList : targetBeat.expressionsUsed,
+    moviesUsed:
+      mustInclude.length > 0
+        ? Array.from(new Set(mustInclude.map((m) => m.movie.trim()).filter(Boolean)))
+        : targetBeat.moviesUsed,
+  };
+}
+
+function buildLocalProductionPlan(
+  scene: SceneInput,
+  beats: BeatInput[]
+): Record<string, unknown> {
+  const [spk1, spk2] = extractSpeakerNames(scene, beats);
+  const placeLower = scene.place.toLowerCase();
+  const settingType = placeLower.includes('campus')
+    ? 'campus'
+    : placeLower.includes('park')
+      ? 'park'
+      : placeLower.includes('room')
+        ? 'room'
+        : 'cafe';
+
+  return {
+    settingType,
+    settingPalette: {
+      wall: '#F7EFE5',
+      counter: '#DFC5A7',
+      accent: '#4F7A70',
+      windowGlow: '#FFF4D9',
+      wood: '#A67C5B',
+    },
+    characters: [
+      {
+        name: spk1,
+        role: 'University student',
+        hairStyle: 'Shoulder-length bob with side clip',
+        hairColor: '#5B3A29',
+        skinTone: '#F6D5BE',
+        outfitTop: '#E9DFCF',
+        outfitBottom: '#334155',
+        apronOrOuterwear: '#8AA798',
+        accessory: 'Presentation folder & wristwatch',
+        voiceName: 'Kore',
+      },
+      {
+        name: spk2,
+        role: 'Friendly café worker',
+        hairStyle: 'Warm ponytail with soft bangs',
+        hairColor: '#2E221E',
+        skinTone: '#F2CCB3',
+        outfitTop: '#FAF6F0',
+        outfitBottom: '#475569',
+        apronOrOuterwear: '#7A5443',
+        accessory: 'Warm smile & café apron',
+        voiceName: 'Zephyr',
+      },
+    ],
+    beats: [
+      {
+        beatId: 'hook',
+        cameraShot: 'medium',
+        settingZone: 'entrance',
+        propFocus: 'notes',
+        primaryCharacterMood: 'nervous',
+        secondaryCharacterMood: 'observant',
+        motionCue:
+          beats.find((b) => b.id === 'hook')?.sceneDescription ||
+          'Opening entrance',
+      },
+      {
+        beatId: 'problem',
+        cameraShot: 'close-up',
+        settingZone: 'display-case',
+        propFocus: 'cake',
+        primaryCharacterMood: 'tempted',
+        secondaryCharacterMood: 'warm',
+        motionCue:
+          beats.find((b) => b.id === 'problem')?.sceneDescription ||
+          'Pause and temptation',
+      },
+      {
+        beatId: 'turn',
+        cameraShot: 'two-shot',
+        settingZone: 'counter',
+        propFocus: 'coffee',
+        primaryCharacterMood: 'decisive',
+        secondaryCharacterMood: 'helpful',
+        motionCue:
+          beats.find((b) => b.id === 'turn')?.sceneDescription ||
+          'Decision at counter',
+      },
+      {
+        beatId: 'close',
+        cameraShot: 'two-shot',
+        settingZone: 'counter',
+        propFocus: 'cookie',
+        primaryCharacterMood: 'happy',
+        secondaryCharacterMood: 'cheerful',
+        motionCue:
+          beats.find((b) => b.id === 'close')?.sceneDescription ||
+          'Warm encouragement',
+      },
+    ],
+  };
+}
+
+function estimateNaturalSpeechDurationSec(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(1.5, Number((words / 2.9 + 0.35).toFixed(2)));
+}
+
 export async function generateStoryboard(
   expressions: ExpressionInput[],
   scene: SceneInput
 ): Promise<BeatInput[]> {
   if (!Array.isArray(expressions) || expressions.length < 5) {
     throw new Error('Please provide at least 5 English expressions.');
+  }
+
+  if (!resolveServerApiKey()) {
+    return buildLocalStoryboard(expressions, scene);
   }
 
   const ai = getAiClient();
@@ -926,6 +1380,10 @@ export async function regenerateStoryboardBeat(
       ? mustInclude.map((e) => `"${e.expression}" (${e.movie})`).join(', ')
       : 'Any natural fit from the expression list';
 
+  if (!resolveServerApiKey()) {
+    return buildLocalBeatVariation(beatId, beats, expressions, scene);
+  }
+
   const ai = getAiClient();
   const prompt = `Rewrite ONLY Beat "${targetBeat.label}" (${targetBeat.timeRange}) of this 30-second English-learning film.
 
@@ -1022,8 +1480,9 @@ export async function prepareVideoProduction(
   scene: SceneInput,
   beats: BeatInput[]
 ) {
-  const ai = getAiClient();
-  const ttsAi = getInteractionsClient();
+  const hasApiKey = Boolean(resolveServerApiKey());
+  const ai = hasApiKey ? getAiClient() : null;
+  const ttsAi = hasApiKey ? getInteractionsClient() : null;
 
   const speakerSet = Array.from(
     new Set(beats.flatMap((b) => b.lines.map((l) => l.speaker.trim())))
@@ -1118,6 +1577,8 @@ export async function prepareVideoProduction(
     };
   } else if (planCache.has(planCacheKey)) {
     plan = planCache.get(planCacheKey)!;
+  } else if (!ai) {
+    plan = buildLocalProductionPlan(scene, beats);
   } else {
     const planPrompt = `Create a consistent visual production plan for a 30-second animated short film so the characters, outfits, and colors stay identical across all 4 beats.
 
@@ -1280,7 +1741,20 @@ Return calm pastel hex colors (no neon, no pure black #000000), consistent outfi
     { audioBase64: string; durationSec: number }
   >();
 
-  if (flatLines.length > 0) {
+  if (flatLines.length > 0 && (!ai || !ttsAi)) {
+    const rawEstimates = flatLines.map((item) =>
+      estimateNaturalSpeechDurationSec(item.line.text)
+    );
+    const totalEst = rawEstimates.reduce((s, d) => s + d, 0);
+    const maxBudget = Math.max(12, 27.2 - Math.max(0, flatLines.length - 1) * 0.22);
+    const scale = totalEst > maxBudget ? maxBudget / totalEst : 1;
+    flatLines.forEach((item, idx) => {
+      synthesizedMap.set(item.line.id, {
+        audioBase64: '',
+        durationSec: Math.max(1.2, Number((rawEstimates[idx] * scale).toFixed(2))),
+      });
+    });
+  } else if (flatLines.length > 0 && ai && ttsAi) {
     const styleForEmotion = (emotion?: string) =>
       emotion === 'nervous'
         ? 'Natural conversational English, slightly nervous and hurried university student tone'
@@ -1310,7 +1784,7 @@ Return calm pastel hex colors (no neon, no pure black #000000), consistent outfi
     // so every WAV clip contains ONLY that line's exact spoken words (0% cross-line bleed).
     let perLineSucceeded = true;
     try {
-      const batchSize = 2;
+      const batchSize = 3;
       for (let i = 0; i < flatLines.length; i += batchSize) {
         const batch = flatLines.slice(i, i + batchSize);
         await Promise.all(
@@ -1325,36 +1799,38 @@ Return calm pastel hex colors (no neon, no pure black #000000), consistent outfi
               return;
             }
 
-            const interaction = await withRetry(
+            const response = await withRetry(
               () =>
-                ttsAi.interactions.create({
+                ai.models.generateContent({
                   model: 'gemini-3.8-flash-lite-tts',
-                  input: [
+                  contents: [
                     {
-                      type: 'text',
-                      text: cleanText,
-                      annotations: [
+                      role: 'user',
+                      parts: [
                         {
-                          type: 'speech_metadata',
-                          style: styleForEmotion(item.line.emotion),
+                          text: cleanText,
+                          speechMetadata: {
+                            style: styleForEmotion(item.line.emotion),
+                          },
                         },
                       ],
                     },
                   ],
-                  response_format: { type: 'audio' },
-                  generation_config: {
-                    speech_config: [
-                      {
-                        language: 'en-US',
-                        voice: voiceName,
+                  config: {
+                    responseModalities: ['AUDIO'],
+                    speechConfig: {
+                      voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName },
                       },
-                    ],
+                    },
                   },
                 }),
               1
             );
 
-            const b64 = interaction.output_audio?.data ?? '';
+            const b64 =
+              response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ??
+              '';
             if (!b64) {
               throw new Error('Empty audio returned for line.');
             }
@@ -1364,7 +1840,11 @@ Return calm pastel hex colors (no neon, no pure black #000000), consistent outfi
           })
         );
       }
-    } catch {
+    } catch (err) {
+      console.warn(
+        '[Scene30] Per-line TTS fell back to multi-speaker synthesis:',
+        err instanceof Error ? err.message : err
+      );
       perLineSucceeded = false;
     }
 

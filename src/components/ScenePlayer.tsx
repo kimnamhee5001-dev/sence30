@@ -25,6 +25,8 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const spokenLineIdsRef = useRef<Set<string>>(new Set());
+  const speechVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
 
   const selectedBeat =
     activeBeatFilter === 'all'
@@ -62,6 +64,69 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
   const playOriginWallRef = useRef<number>(0);
   const playOriginMediaRef = useRef<number>(rangeStart);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      speechVoicesRef.current = window.speechSynthesis.getVoices();
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, []);
+
+  const stopBrowserSpeech = useCallback(() => {
+    spokenLineIdsRef.current.clear();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
+    }
+  }, []);
+
+  const speakLineInBrowser = useCallback(
+    (lineId: string, speaker: string, text: string) => {
+      if (
+        isMuted ||
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window)
+      ) {
+        return;
+      }
+      if (spokenLineIdsRef.current.has(lineId)) return;
+      spokenLineIdsRef.current.add(lineId);
+
+      const synth = window.speechSynthesis;
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+      }
+
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-US';
+      utter.rate = 1;
+
+      const enVoices = speechVoicesRef.current.filter((v) =>
+        v.lang.toLowerCase().startsWith('en')
+      );
+      const speakers = Array.from(
+        new Set(bundle.lineAudios.map((a) => a.speaker.trim().toLowerCase()))
+      );
+      const spkIdx = Math.max(0, speakers.indexOf(speaker.trim().toLowerCase()));
+      if (enVoices.length > 0) {
+        const usVoices = enVoices.filter((v) =>
+          v.lang.toLowerCase().includes('us')
+        );
+        const pool = usVoices.length >= 2 ? usVoices : enVoices;
+        utter.voice = pool[spkIdx % pool.length];
+      }
+      utter.pitch = spkIdx % 2 === 0 ? 1.04 : 0.96;
+
+      synth.speak(utter);
+    },
+    [bundle.lineAudios, isMuted]
+  );
+
   const stopAllAudioSources = useCallback(() => {
     activeSourcesRef.current.forEach((src) => {
       try {
@@ -72,7 +137,8 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
       }
     });
     activeSourcesRef.current = [];
-  }, []);
+    stopBrowserSpeech();
+  }, [stopBrowserSpeech]);
 
   // Decode all WAV base64 strings into Web Audio buffers whenever bundle changes
   useEffect(() => {
@@ -126,7 +192,10 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
     if (gainNodeRef.current) {
       gainNodeRef.current.gain.value = isMuted ? 0 : 1;
     }
-  }, [isMuted]);
+    if (isMuted) {
+      stopBrowserSpeech();
+    }
+  }, [isMuted, stopBrowserSpeech]);
 
   const drawAtTime = useCallback(
     (t: number) => {
@@ -259,6 +328,21 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
         setCurrentTime(t);
         drawAtTime(t);
 
+        const activeLine = bundle.lineAudios.find(
+          (a) => t >= a.globalStartSec && t < a.globalEndSec
+        );
+        if (
+          activeLine &&
+          !activeLine.audioBase64 &&
+          !decodedBuffersRef.current.has(activeLine.lineId)
+        ) {
+          speakLineInBrowser(
+            activeLine.lineId,
+            activeLine.speaker,
+            activeLine.text
+          );
+        }
+
         const activeBeat = beats.find((b) => t >= b.startSec && t < b.endSec);
         if (activeBeat && onBeatChange) {
           onBeatChange(activeBeat.id);
@@ -272,7 +356,17 @@ export const ScenePlayer: React.FC<ScenePlayerProps> = ({
       }
       rafRef.current = requestAnimationFrame(step);
     },
-    [beats, drawAtTime, onBeatChange, pause, rangeEnd, rangeStart, scheduleAudioFrom]
+    [
+      beats,
+      bundle.lineAudios,
+      drawAtTime,
+      onBeatChange,
+      pause,
+      rangeEnd,
+      rangeStart,
+      scheduleAudioFrom,
+      speakLineInBrowser,
+    ]
   );
 
   useEffect(() => {

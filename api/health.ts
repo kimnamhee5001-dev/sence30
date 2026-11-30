@@ -7,6 +7,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   return sendJson(res, 200, {
     ok: true,
     mp4Export: false,
-    hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    hasGeminiKey: Boolean(
+      (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()
+    ),
   });
 }
